@@ -6,6 +6,7 @@ import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
+import { createSourceLoader } from "./load-source.mjs";
 
 const require = createRequire(import.meta.url);
 const root = new URL("../../", import.meta.url);
@@ -19,11 +20,11 @@ function loadSource(relativePath) {
     compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2017 },
     fileName: filename,
   });
-  const module = { exports: {} };
-  modules.set(relativePath, module);
+  const compiledModule = { exports: {} };
+  modules.set(relativePath, compiledModule);
   const localRequire = name => name.startsWith("@/") ? loadSource(`${name.slice(2)}.ts`) : require(name);
-  new Function("require", "module", "exports", outputText)(localRequire, module, module.exports);
-  return module.exports;
+  new Function("require", "module", "exports", outputText)(localRequire, compiledModule, compiledModule.exports);
+  return compiledModule.exports;
 }
 
 const EvidenceFlow = loadSource("components/EvidenceFlow.tsx").default;
@@ -63,4 +64,22 @@ test("empty and filtered chart states still render", () => {
   const filtered = render({ studies: studies.slice(0, 1), selected: { ...props.selected, principle: "Diversity" } });
   assert.match(filtered, /aria-pressed="true"/);
   assert.doesNotMatch(filtered, /NaN|Infinity/);
+});
+
+test("the reported author-search view stays deterministic at a three-decimal rounding midpoint", async () => {
+  const load = createSourceLoader();
+  const all = await load("lib/getStudies").getStudies();
+  const { readEvidenceView, matchesEvidence } = load("lib/evidenceView");
+  const view = readEvidenceView("sort=Year&q=baudron");
+  const filtered = all.filter(study => matchesEvidence(study, view));
+  assert.ok(filtered.length > 0);
+  const overrides = { studies: filtered, colorLabels: [...new Set(all.flatMap(study => study.Principles))].sort() };
+  const expected = render(overrides);
+  const originalPow = Math.pow;
+  try {
+    for (const direction of [-1, 1]) {
+      Math.pow = (base, exponent) => originalPow(base, exponent) + (base === 0.99 && exponent > 1 ? direction * Number.EPSILON : 0);
+      assert.equal(render(overrides), expected, "Runtime drift must not cross a rounded SVG midpoint or alter any rendered weights");
+    }
+  } finally { Math.pow = originalPow; }
 });

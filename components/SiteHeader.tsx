@@ -1,7 +1,7 @@
 "use client";
 
 import { useSyncExternalStore } from "react";
-import Link from "next/link";
+import Link from "@/components/NavigationLink";
 import ProgramsLink from "@/components/ProgramsLink";
 import ThemeToggle from "@/components/ThemeToggle";
 import type { Program } from "@/lib/programs";
@@ -17,7 +17,7 @@ function subscribeToHash(onChange: () => void) {
 const getHash = () => window.location.hash;
 const getServerHash = () => "";
 
-export default function SiteHeader({ active, program }: { active: "home" | "overview" | "innovations" | "dashboard"; program?: Program }) {
+export default function SiteHeader({ active, program }: { active: "home" | "overview" | "innovations" | "dashboard" | "about" | "loading"; program?: Program }) {
   const hash = useSyncExternalStore(subscribeToHash, getHash, getServerHash);
   const programsActive = active === "home" && hash === "#programs";
   const homeActive = active === "home" && !programsActive;
@@ -39,6 +39,7 @@ export default function SiteHeader({ active, program }: { active: "home" | "over
       {dashboardLocked
         ? <span className="nav-disabled" role="link" aria-disabled="true" title="Select studies, then use Explore in the dashboard to continue.">Dashboard</span>
         : <Link href="/dashboard" className={active === "dashboard" ? "nav-active" : ""} aria-current={active === "dashboard" ? "page" : undefined}>Dashboard</Link>}
+      <Link href="/about" className={active === "about" ? "nav-active" : ""} aria-current={active === "about" ? "page" : undefined}>About &amp; methodology</Link>
     </nav>
     <ThemeToggle />
   </header>;

@@ -1,4 +1,4 @@
-import Link from "next/link";
+import Link from "@/components/NavigationLink";
 import Icon from "@/components/Icon";
 import Image from "next/image";
 // Give the eager hero a distinct asset URL from the lazy card using this photo.

@@ -2,17 +2,25 @@
 
 import { MapContainer, GeoJSON, Marker, useMap, useMapEvents } from "react-leaflet";
 import L from "leaflet";
-import type { Layer, PathOptions, LatLngBounds } from "leaflet";
+import type { Layer, PathOptions, LatLngBounds, LeafletMouseEvent } from "leaflet";
 import type { Feature, FeatureCollection } from "geojson";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import "leaflet/dist/leaflet.css";
-// World countries (Natural Earth 50m recommended), saved as src/data/world.json
+// Complete Natural Earth 50m countries; identity matching is shared with data normalization.
 import worldData from "@/data/world.json";
 import moroccoDisplay from "@/data/map-morocco.json";
 import regionCodes from "@/data/map-regions.json";
 import { referencePalette } from "@/lib/referencePalette";
 import { createMapLevels, isMapColor, studyCountColor, type MapLevel } from "@/lib/mapColorScale";
 import Icon from "@/components/Icon";
+import StudyLocationPins from "@/components/StudyLocationPins";
+import StudyMapCard from "@/components/StudyMapCard";
+import MapColorPicker from "@/components/MapColorPicker";
+import type { StudyPin } from "@/lib/studyLocations";
+import type { StudySummary } from "@/lib/studySummary";
+import { mapCountryIso2 as isoOf, mapCountryName as nameOf, prepareMapFeatures, createMapCountryLabels, unmatchedMapCountries } from "@/lib/mapCountries";
+import { createCountryLabelIconCache, isCountryLabelVisible } from "@/lib/mapLabels";
+import { countryGeometryBounds } from "@/lib/mapGeometry";
 
 /* ---------- Regions (ISO-2 codes) ---------- */
 type RegionName = keyof typeof regionCodes;
@@ -26,26 +34,16 @@ for (const region of Object.keys(REGION_CODES) as RegionName[]) {
   for (const code of REGION_CODES[region].split(" ")) regionOfIso[code] = region;
 }
 
-/* ---------- GeoJSON helpers (work with Natural Earth and similar files) ---------- */
-const isoOf = (f: Feature): string => {
-  const p = (f.properties ?? {}) as Record<string, unknown>;
-  const v = p.ISO_A2_EH ?? p.ISO_A2 ?? p["ISO3166-1-Alpha-2"] ?? p.iso_a2;
-  return typeof v === "string" ? v : "";
-};
-const nameOf = (f: Feature): string => {
-  const p = (f.properties ?? {}) as Record<string, unknown>;
-  return String(p.name ?? p.NAME ?? p.ADMIN ?? "");
-};
-
 // Apply the site's requested display boundary without editing source geography.
-const features = (worldData as unknown as FeatureCollection).features
-  .filter(f => regionOfIso[isoOf(f)] && isoOf(f) !== "EH")
-  .map(f => isoOf(f) === "MA" ? moroccoDisplay as Feature : f);
+const features = prepareMapFeatures(worldData as unknown as FeatureCollection, moroccoDisplay as Feature);
 const mapData: FeatureCollection = { type: "FeatureCollection", features };
-const mapNames = new Set(features.map(nameOf));
+const countryBounds = new Map(features.map(feature => [nameOf(feature), L.latLngBounds(countryGeometryBounds(feature))]));
 
-const boundsOf = (fs: Feature[]): LatLngBounds =>
-  L.geoJSON({ type: "FeatureCollection", features: fs } as FeatureCollection).getBounds();
+const boundsOf = (fs: Feature[]): LatLngBounds => {
+  const combined = L.latLngBounds([]);
+  for (const feature of fs) combined.extend(countryBounds.get(nameOf(feature))!);
+  return combined;
+};
 
 const viewBounds: Record<View, LatLngBounds> = {
   Africa: boundsOf(features.filter((f) => regionOfIso[isoOf(f)] === "Africa")),
@@ -54,24 +52,41 @@ const viewBounds: Record<View, LatLngBounds> = {
   "South America": boundsOf(features.filter((f) => regionOfIso[isoOf(f)] === "South America")),
   All: boundsOf(features),
 };
+const mapMaxBounds = viewBounds.All.pad(0.3);
 
-// center point of every country, computed once (used for the labels)
-const centers = features.map((f) => ({
-  name: nameOf(f),
-  center: boundsOf([f]).getCenter(),
-}));
+// One stable label per country, independently of how many source features it has.
+const centers = createMapCountryLabels(features, feature => countryBounds.get(nameOf(feature))!.getCenter());
 
-const LABEL_ZOOM = 4.5; // country names + counts appear from this zoom level
+const LABEL_ZOOM = 4.5; // country names appear from this zoom level
 
 const MAP_COLOR_KEY = "evidence-map-color";
-const HOVER_BORDER = referencePalette.slate;
+const highlightBorder = (count: number) => count > 0 ? referencePalette.gray : referencePalette.slate;
 
-/* ---------- current zoom level, updates when the user zooms ---------- */
-function useZoom() {
+const labelIcon = createCountryLabelIconCache((name, count) => {
+  const countText = count === undefined ? "" : `<br/><span style="font-weight:400">${count} ${count === 1 ? "study" : "studies"}</span>`;
+  return L.divIcon({
+    className: "country-map-label",
+    iconSize: [110, 34],
+    iconAnchor: [55, 17],
+    html: `<div style="text-align:center;font:600 11px sans-serif;color:#232326;text-shadow:0 0 3px #fff,0 0 3px #fff;pointer-events:none">${name}${countText}</div>`,
+  });
+});
+
+/* ---------- Update labels after a completed pan/zoom, without duplicate zoom-end updates. ---------- */
+function useViewport() {
   const map = useMap();
-  const [zoom, setZoom] = useState(map.getZoom());
-  useMapEvents({ zoomend: () => setZoom(map.getZoom()) });
-  return zoom;
+  const read = useCallback(() => {
+    const bounds = map.getBounds();
+    return { zoom: map.getZoom(), south: bounds.getSouth(), west: bounds.getWest(), north: bounds.getNorth(), east: bounds.getEast() };
+  }, [map]);
+  const [viewport, setViewport] = useState(read);
+  const update = useCallback(() => setViewport(previous => {
+    const next = read();
+    return previous.zoom === next.zoom && previous.south === next.south && previous.west === next.west
+      && previous.north === next.north && previous.east === next.east ? previous : next;
+  }), [read]);
+  useMapEvents(useMemo(() => ({ zoomend: update, moveend: update }), [update]));
+  return viewport;
 }
 
 /* ---------- Zoom + reset buttons ---------- */
@@ -124,8 +139,7 @@ function Legend({ levels, color, onColorChange }: { levels: MapLevel[]; color: s
       </button>
       <div id={contentId} hidden={!expanded}>
         <div className="map-legend-color">
-          <label className="map-color-picker"><span>Map color</span><input type="color" aria-label="Choose map gradient color" value={color ?? referencePalette.deepTeal} onChange={event => onColorChange(event.target.value)} /></label>
-          <button type="button" className="map-color-reset" disabled={color === null} onClick={() => onColorChange(null)}>Reset</button>
+          <MapColorPicker color={color} onChange={onColorChange} />
         </div>
         <div className="map-legend-levels">
           {levels.map((level) => (
@@ -142,19 +156,16 @@ function Legend({ levels, color, onColorChange }: { levels: MapLevel[]; color: s
 
 /* ---------- Region tabs ---------- */
 function RegionTabs({ view, onChange }: { view: View; onChange: (v: View) => void }) {
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (ref.current) L.DomEvent.disableClickPropagation(ref.current);
-  }, []);
-
   return (
     <div
-      ref={ref}
-      className="map-region-tabs absolute left-1/2 top-4 z-[1000] flex -translate-x-1/2 gap-1 bg-white p-1 text-sm shadow-md"
+      className="map-region-tabs flex gap-1 bg-white p-1 text-sm"
+      role="group"
+      aria-label="Map regions"
     >
       {VIEWS.map((v) => (
         <button
           key={v}
+          aria-pressed={v === view}
           onClick={() => onChange(v)}
           className={`whitespace-nowrap rounded-full px-3 py-1.5 font-medium transition ${
             v === view ? "bg-[#30383f] text-white" : "text-[#30383f] hover:underline"
@@ -168,54 +179,212 @@ function RegionTabs({ view, onChange }: { view: View; onChange: (v: View) => voi
 }
 
 /* ---------- zoom to the selected country, or to the chosen region ---------- */
-function FlyTo({ selected, view }: { selected: string; view: View }) {
+function FlyTo({ selected, view, active }: { selected: string; view: View; active: boolean }) {
   const map = useMap();
+  const previous = useRef<{ selected: string; view: View } | null>(null);
   useEffect(() => {
+    if (!active) return;
+    const last = previous.current;
+    if (last?.selected === selected && last.view === view) return;
+    previous.current = { selected, view };
+    // MapContainer already fits Africa on mount. Keep its viewport when an empty search clears.
+    if (!last && selected === "All" && view === "Africa") return;
     if (selected !== "All") {
-      const feature = features.find((f) => nameOf(f) === selected);
-      if (feature) {
-        map.flyToBounds(boundsOf([feature]), { padding: [40, 40], maxZoom: 6, duration: 0.8 });
+      const bounds = countryBounds.get(selected);
+      if (bounds) {
+        map.flyToBounds(bounds, { padding: [40, 40], maxZoom: 6, duration: 0.8 });
         return;
       }
     }
     map.flyToBounds(viewBounds[view], { duration: 0.8 });
-  }, [selected, view, map]);
+  }, [selected, view, active, map]);
   return null; // draws nothing, it only controls the map
 }
 
-/* ---------- country names + counts when zoomed in ---------- */
-function CountryLabels({ counts }: { counts: Record<string, number> }) {
-  const zoom = useZoom();
-  if (zoom < LABEL_ZOOM) return null;
+function MapVisibility({ active }: { active: boolean }) {
+  const map = useMap();
+  const wasActive = useRef(active);
+  useEffect(() => {
+    if (!active) map.stop();
+    else if (!wasActive.current) {
+      const size = map.getSize();
+      const container = map.getContainer();
+      if (size.x !== container.clientWidth || size.y !== container.clientHeight) {
+        map.invalidateSize({ animate: false });
+      }
+    }
+    wasActive.current = active;
+  }, [active, map]);
+  return null;
+}
+
+/* ---------- Country names; counts stay in hover tooltips or the selected label. ---------- */
+function CountryLabels({ counts, selected, active }: { counts: Record<string, number>; selected: string; active: boolean }) {
+  const viewport = useViewport();
+  const { zoom } = viewport;
+  if (!active || (zoom < LABEL_ZOOM && selected === "All")) return null;
 
   return (
     <>
-      {centers.map(({ name, center }) => {
-        const n = counts[name] ?? 0;
-        const countText =
-          n > 0 ? `<br/><span style="font-weight:400">${n} ${n === 1 ? "study" : "studies"}</span>` : "";
-        const icon = L.divIcon({
-          className: "",
-          iconSize: [110, 34],
-          iconAnchor: [55, 17],
-          html: `<div style="text-align:center;font:600 11px sans-serif;color:#232326;text-shadow:0 0 3px #fff,0 0 3px #fff;pointer-events:none">${name}${countText}</div>`,
-        });
-        return <Marker key={name} position={center} icon={icon} interactive={false} />;
+      {centers.filter(({ name, center }) => (zoom >= LABEL_ZOOM || name === selected) && isCountryLabelVisible(center, viewport)).map(({ id, name, center }) => {
+        const icon = labelIcon(name, name === selected ? counts[name] ?? 0 : undefined);
+        return <Marker key={id} position={center} icon={icon} interactive={false} />;
       })}
     </>
   );
 }
 
+/* ---------- One hover owner and tooltip for the retained country layers. ---------- */
+function CountryShapes({ counts, selected, active, view, styleFor, onSelect }: {
+  counts: Record<string, number>;
+  selected: string;
+  active: boolean;
+  view: View;
+  styleFor: (feature?: Feature) => PathOptions;
+  onSelect?: (country: string) => void;
+}) {
+  const map = useMap();
+  const latest = useRef({ counts, selected, active, styleFor, onSelect });
+  useLayoutEffect(() => {
+    latest.current = { counts, selected, active, styleFor, onSelect };
+  }, [counts, selected, active, styleFor, onSelect]);
+  const hovered = useRef<{ feature: Feature; path: L.Path } | null>(null);
+  const moving = useRef(false);
+  const tooltip = useMemo(() => L.tooltip({ sticky: true, direction: "top", opacity: 1, interactive: false }), []);
+
+  const clearHover = useCallback(() => {
+    const previous = hovered.current;
+    hovered.current = null;
+    if (previous) {
+      previous.path.setStyle(latest.current.styleFor(previous.feature));
+      previous.path.getElement()?.removeAttribute("aria-describedby");
+    }
+    tooltip.close();
+  }, [tooltip]);
+
+  useMapEvents(useMemo(() => ({
+    movestart: () => { moving.current = true; clearHover(); },
+    moveend: () => { moving.current = false; clearHover(); },
+    zoomstart: clearHover,
+  }), [clearHover]));
+
+  useEffect(() => {
+    const container = map.getContainer();
+    // SVG reordering and retained layers need a fallback when no layer mouseout arrives.
+    const leaveCountry = (event: MouseEvent) => {
+      if (hovered.current && event.target !== hovered.current.path.getElement()) clearHover();
+    };
+    container.addEventListener("mouseleave", clearHover);
+    container.addEventListener("mousemove", leaveCountry, true);
+    return () => {
+      container.removeEventListener("mouseleave", clearHover);
+      container.removeEventListener("mousemove", leaveCountry, true);
+      clearHover();
+    };
+  }, [map, clearHover]);
+
+  useEffect(() => { clearHover(); }, [counts, selected, active, view, styleFor, clearHover]);
+
+  const onEachFeature = useCallback((feature: Feature, layer: Layer) => {
+    if (!(layer instanceof L.Path)) return;
+    const name = nameOf(feature);
+    const leave = () => { if (hovered.current?.path === layer) clearHover(); };
+    const show = (latlng: L.LatLng, bringToFront = true) => {
+      if (!latest.current.active || moving.current) return;
+      if (hovered.current?.path !== layer) {
+        clearHover();
+        hovered.current = { feature, path: layer };
+        layer.setStyle({ weight: 2.5, color: highlightBorder(latest.current.counts[name] ?? 0) });
+        // Reparenting a focused SVG path can blur it and break keyboard selection.
+        if (bringToFront && layer.getElement() !== document.activeElement) layer.bringToFront();
+        const content = document.createElement("div");
+        const title = document.createElement("strong");
+        title.textContent = name;
+        const n = latest.current.counts[name] ?? 0;
+        content.append(title, document.createElement("br"), `${n} ${n === 1 ? "study" : "studies"}`);
+        tooltip.setContent(content);
+      }
+      tooltip.setLatLng(latlng).openOn(map);
+      const element = tooltip.getElement();
+      if (element) {
+        element.style.pointerEvents = "none";
+        layer.getElement()?.setAttribute("aria-describedby", element.id);
+      }
+    };
+    const hover = (event: LeafletMouseEvent) => show(event.latlng);
+    const select = () => latest.current.onSelect?.(name === latest.current.selected ? "All" : name);
+    const focus = () => show(countryBounds.get(name)!.getCenter(), false);
+    const keydown = (event: Event) => {
+      if (!(event instanceof KeyboardEvent) || (event.key !== "Enter" && event.key !== " ")) return;
+      event.preventDefault();
+      event.stopPropagation();
+      select();
+    };
+    const removeKeyboardEvents = () => {
+      const element = layer.getElement();
+      element?.removeEventListener("focus", focus);
+      element?.removeEventListener("blur", leave);
+      element?.removeEventListener("keydown", keydown);
+    };
+
+    layer.on({
+      add: () => {
+        const element = layer.getElement();
+        if (!element) return;
+        element.setAttribute("data-country", name);
+        element.setAttribute("role", "button");
+        element.setAttribute("tabindex", "0");
+        element.setAttribute("aria-label", `${name}. Select to filter studies.`);
+        element.addEventListener("focus", focus);
+        element.addEventListener("blur", leave);
+        element.addEventListener("keydown", keydown);
+      },
+      remove: () => { leave(); removeKeyboardEvents(); },
+      mouseover: hover,
+      mousemove: hover,
+      mouseout: leave,
+      click: select,
+    });
+  }, [map, tooltip, clearHover]);
+
+  return <GeoJSON data={mapData} style={styleFor} onEachFeature={onEachFeature} />;
+}
+
 /* ---------- The map ---------- */
 type Props = {
   counts: Record<string, number>;
+  studies: StudySummary[];
+  studyPins: StudyPin[];
   selected?: string; // selected country ("All" = none)
+  active?: boolean; // the map is retained while its empty-results section is hidden
   onSelect?: (country: string) => void;
 };
 
-export default function StudyMap({ counts, selected = "All", onSelect }: Props) {
+function StudyMap({ counts, studies, studyPins, selected = "All", active = true, onSelect }: Props) {
   // Africa first, so the map opens exactly like before
   const [view, setView] = useState<View>("Africa");
+  const [showLocations, setShowLocations] = useState(true);
+  const [activePinId, setActivePinId] = useState<string | null>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
+  const pins = useMemo(() => {
+    const ids = new Set(studies.map(study => study.id));
+    return studyPins.filter(pin => ids.has(pin.id));
+  }, [studies, studyPins]);
+  const mappedStudies = pins.length;
+  const mockLocations = pins.some(pin => pin.mock);
+  const activePin = showLocations ? pins.find(pin => pin.id === activePinId) : undefined;
+  const activeStudy = activePin ? studies.find(study => study.id === activePin.id) : undefined;
+  const nearbyPins = activePin ? pins.filter(pin => pin.position[0] === activePin.position[0] && pin.position[1] === activePin.position[1]) : [];
+
+  // Reset before committing children when the retained map becomes inactive.
+  if (!active && activePinId !== null) {
+    setActivePinId(null);
+  }
+
+  useEffect(() => {
+    if (!activePin) return;
+    cardRef.current?.scrollIntoView({ block: "nearest", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
+  }, [activePin]);
   const [mapColor, setMapColor] = useState<string | null>(() => {
     if (typeof window === "undefined") return null;
     try {
@@ -234,85 +403,40 @@ export default function StudyMap({ counts, selected = "All", onSelect }: Props) 
     } catch { /* The color picker still works when browser storage is unavailable. */ }
   }
 
-  // refs always hold the latest values, so hover/click code never uses old data
-  const countsRef = useRef(counts);
-  const selectedRef = useRef(selected);
-  const onSelectRef = useRef(onSelect);
-  const levelsRef = useRef(levels);
-  countsRef.current = counts;
-  selectedRef.current = selected;
-  onSelectRef.current = onSelect;
-  levelsRef.current = levels;
-
   // dev help: dataset countries that have no shape on the map (usually a spelling difference)
   useEffect(() => {
-    const missing = Object.keys(counts).filter((c) => !mapNames.has(c));
+    const missing = unmatchedMapCountries(counts, features);
     if (missing.length) console.warn("Countries in the data but not on the map:", missing);
   }, [counts]);
 
   const changeView = (v: View) => {
+    setActivePinId(null);
     onSelect?.("All");
     setView(v);
   };
 
-  const styleFor = (feature?: Feature): PathOptions => {
+  const styleFor = useCallback((feature?: Feature): PathOptions => {
     const name = feature ? nameOf(feature) : "";
-    const isSelected = name === selectedRef.current;
+    const isSelected = name === selected;
     return {
-      fillColor: studyCountColor(countsRef.current[name] ?? 0, levelsRef.current),
+      fillColor: studyCountColor(counts[name] ?? 0, levels),
       fillOpacity: 1,
-      color: isSelected ? HOVER_BORDER : "#ffffff",
+      color: isSelected ? highlightBorder(counts[name] ?? 0) : "#ffffff",
       weight: isSelected ? 2.5 : 0.8,
     };
-  };
-
-  const onEachFeature = (feature: Feature, layer: Layer) => {
-    const name = nameOf(feature);
-
-    layer.bindTooltip(
-      () => {
-        const n = countsRef.current[name] ?? 0;
-        return `<strong>${name}</strong><br/>${n} ${n === 1 ? "study" : "studies"}`;
-      },
-      { sticky: true, direction: "top", opacity: 1 }
-    );
-
-    layer.on({
-      add: () => {
-        if (!(layer instanceof L.Path)) return;
-        const element = layer.getElement();
-        if (!element) return;
-        element.setAttribute("data-country", name);
-        element.setAttribute("role", "button");
-        element.setAttribute("tabindex", "0");
-        element.setAttribute("aria-label", `${name}. Select to filter studies.`);
-        element.addEventListener("keydown", event => {
-          if (!(event instanceof KeyboardEvent) || (event.key !== "Enter" && event.key !== " ")) return;
-          event.preventDefault();
-          event.stopPropagation();
-          onSelectRef.current?.(name === selectedRef.current ? "All" : name);
-        });
-      },
-      mouseover: (e) => {
-        const path = e.target as L.Path;
-        path.setStyle({ weight: 2.5, color: HOVER_BORDER });
-        path.bringToFront();
-      },
-      mouseout: (e) => (e.target as L.Path).setStyle(styleFor(feature)),
-      click: () => {
-        // click the same country again to go back to the region view
-        onSelectRef.current?.(name === selectedRef.current ? "All" : name);
-      },
-    });
-  };
-
+  }, [counts, selected, levels]);
   return (
-    <div className="study-map relative bg-white">
+    <div className="study-map">
+      <div className="map-explorer-toolbar">
+        <RegionTabs view={view} onChange={changeView} />
+        <label className="map-location-toggle"><input type="checkbox" checked={showLocations} onChange={event => setShowLocations(event.target.checked)} />Study pins</label>
+      </div>
+      <div className="relative bg-white">
       {/* "Back" button, only visible when a country is selected */}
       {selected !== "All" && (
         <button
           onClick={() => onSelect?.("All")}
-          className="absolute left-4 top-16 z-[1000] rounded-full bg-white px-4 py-2 text-sm font-medium text-[#30383f] shadow-md hover:underline"
+          className="absolute left-4 top-4 z-[1000] rounded-full bg-white px-4 py-2 text-sm font-medium text-[#30383f] shadow-md hover:underline"
         >
           ← {view === "All" ? "All regions" : view}
         </button>
@@ -320,7 +444,7 @@ export default function StudyMap({ counts, selected = "All", onSelect }: Props) 
 
       <MapContainer
         bounds={viewBounds.Africa}
-        maxBounds={viewBounds.All.pad(0.3)}
+        maxBounds={mapMaxBounds}
         maxBoundsViscosity={0.8}
         minZoom={2}
         zoomSnap={0.25}
@@ -329,13 +453,19 @@ export default function StudyMap({ counts, selected = "All", onSelect }: Props) 
         attributionControl={true}
         scrollWheelZoom={false}
       >
-        <GeoJSON data={mapData} style={(f) => styleFor(f)} onEachFeature={onEachFeature} />
-        <CountryLabels counts={counts} />
-        <FlyTo selected={selected} view={view} />
-        <RegionTabs view={view} onChange={changeView} />
+        <CountryShapes counts={counts} selected={selected} active={active} view={view} styleFor={styleFor} onSelect={onSelect} />
+        <CountryLabels counts={counts} selected={selected} active={active} />
+        {showLocations && <StudyLocationPins pins={pins} activeId={activePin?.id ?? null} onSelect={setActivePinId} />}
+        <MapVisibility active={active} />
+        <FlyTo selected={selected} view={view} active={active} />
         <Controls home={viewBounds[view]} />
         <Legend levels={levels} color={mapColor} onColorChange={changeMapColor} />
       </MapContainer>
+      </div>
+      <div className="map-evidence-caption" role="status"><span>{mappedStudies} of {studies.length.toLocaleString("en-US")} studies have coordinates</span><span>{mockLocations ? "Preview includes illustrative locations" : mappedStudies ? "Select a pin to explore the research" : "No mapped locations in this view"}</span></div>
+      {activePin && activeStudy && <div ref={cardRef}><StudyMapCard study={activeStudy} pin={activePin} nearby={nearbyPins} onSelect={setActivePinId} onClose={() => setActivePinId(null)} /></div>}
     </div>
   );
 }
+
+export default memo(StudyMap);

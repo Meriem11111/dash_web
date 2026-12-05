@@ -1,4 +1,4 @@
-import Link from "next/link";
+import Link from "@/components/NavigationLink";
 import Icon from "@/components/Icon";
 import { notFound } from "next/navigation";
 import SiteHeader from "@/components/SiteHeader";

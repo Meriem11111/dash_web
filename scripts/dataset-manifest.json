@@ -1,0 +1,20 @@
+{
+  "version": "dataset-v1",
+  "files": [
+    {
+      "name": "records_goldset.json",
+      "sha256": "2e75659a48b3dfbac9eeb2358201025877a18a2c2aa36bb756f4b458ddf48527",
+      "records": 27
+    },
+    {
+      "name": "records_corpus_001.json",
+      "sha256": "16d7e3efcb5875b03d9c011ae8962c75cd720a7e6a8022ed7f1c4514a1419c02",
+      "records": 32
+    },
+    {
+      "name": "records_corpus_rest.json",
+      "sha256": "291db488d2181c6a4e335658208d0243285753c98b7dbab441f9ce15507035aa",
+      "records": 292
+    }
+  ]
+}

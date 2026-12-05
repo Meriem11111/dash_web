@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import {
   sankey,
   sankeyLinkHorizontal,
@@ -8,7 +8,7 @@ import {
   type SankeyLink,
   type SankeyNode,
 } from "d3-sankey";
-import type { Study } from "@/lib/getStudies";
+import type { StudySummary } from "@/lib/studySummary";
 import { evidencePalette, referencePalette } from "@/lib/referencePalette";
 
 export type FlowKind = "country" | "principle" | "domain";
@@ -46,9 +46,11 @@ const labelColor = (hex: string) => {
 
 const unique = (xs: string[]) => Array.from(new Set(xs));
 const trunc = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
-const svgNumber = (value: number | undefined) => Number((value ?? 0).toFixed(3));
+// Remove runtime noise before three-decimal rounding: a value just below a
+// midpoint (110.93749999999989) must round like the midpoint (110.9375).
+const svgNumber = (value: number | undefined) => Number(Number((value ?? 0).toFixed(9)).toFixed(3));
 
-function buildGraph(studies: Study[]) {
+function buildGraph(studies: StudySummary[]) {
   // how many studies per country → keep the biggest ones
   const totals = new Map<string, number>();
   for (const s of studies) for (const c of s.Countries) totals.set(c, (totals.get(c) ?? 0) + 1);
@@ -93,13 +95,13 @@ function buildGraph(studies: Study[]) {
 }
 
 type Props = {
-  studies: Study[];
+  studies: StudySummary[];
   colorLabels: string[];
   selected: { country: string; principle: string; domain: string };
   onPick?: (kind: FlowKind, value: string) => void;
 };
 
-export default function EvidenceFlow({ studies, colorLabels, selected, onPick }: Props) {
+function EvidenceFlow({ studies, colorLabels, selected, onPick }: Props) {
   const [hover, setHover] = useState<string | null>(null);
 
   const layout = useMemo(() => {
@@ -216,3 +218,5 @@ export default function EvidenceFlow({ studies, colorLabels, selected, onPick }:
     </div>
   );
 }
+
+export default memo(EvidenceFlow);

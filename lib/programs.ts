@@ -104,7 +104,7 @@ export const programLabel = (program: Program) => program.kind === "initiative" 
 export const findProgram = (slug?: string) => programs.find(p => p.slug === slug);
 export const publicationUrl = (program: Program) => `https://cgspace.cgiar.org/collections/${program.collection}/search`;
 
-/** CGSpace exports collection names; older sources may use slugs or UUIDs. */
+/** Match exported CGSpace UUIDs as well as collection names and program slugs. */
 export function matchesCollection(collection: string, program: Program) {
   const normalize = (value: string) => value.trim().replace(/\s+/g, " ").toLowerCase();
   const aliases = [program.collection, program.slug, program.name,

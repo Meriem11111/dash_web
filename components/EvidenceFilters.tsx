@@ -9,6 +9,7 @@ export type EvidenceFilterField = {
   icon: IconName;
   value: string;
   options: string[];
+  counts?: Record<string, number>;
   allLabel: string;
   onChange: (value: string) => void;
 };
@@ -31,8 +32,8 @@ export default function EvidenceFilters({ fields, count, onReset, canReset }: {
       <span className="evidence-filter-input">
         <Icon name={field.icon} />
         <select value={field.value} onChange={event => field.onChange(event.target.value)}>
-          <option value="All">{field.allLabel}</option>
-          {[...new Set(field.options)].filter(value => value && value !== "All").sort().map(value => <option key={value} value={value}>{value}</option>)}
+          <option value="All">{field.allLabel}{field.counts ? ` (${field.counts.All ?? 0})` : ""}</option>
+          {[...new Set([...field.options, field.value])].filter(value => value && value !== "All").sort().map(value => <option key={value} value={value} disabled={!!field.counts && !field.counts[value] && field.value !== value}>{value}{field.counts ? ` (${field.counts[value] ?? 0})` : ""}</option>)}
         </select>
         <Icon name="chevron-down" />
       </span>

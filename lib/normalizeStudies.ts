@@ -1,4 +1,8 @@
-import { displayCountryName } from "@/lib/countryDisplay";
+import { displayCountryName, normalizeCountryNames } from "@/lib/countryDisplay";
+import { normalizeLocations, mergeLocations, type StudyLocation } from "@/lib/studyLocations";
+import { normalizeStudyDetails, mergeStudyDetails, type StudyDetails } from "@/lib/studyDetails";
+
+export type { StudyLocation } from "@/lib/studyLocations";
 
 /**
  * One Study = one publication (one CGSpace item).
@@ -17,53 +21,65 @@ export type Study = {
   Principles: string[];
   Domains: string[];
   Innovation: string; // is_technological_innovation.value ("" if unknown)
+  Locations: StudyLocation[];
+  Details: StudyDetails;
 };
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-type Rec = Record<string, any>;
+type Rec = Record<string, unknown>;
+
+const object = (value: unknown): Rec =>
+  value !== null && typeof value === "object" && !Array.isArray(value) ? value as Rec : {};
+
+const array = (value: unknown): unknown[] => Array.isArray(value) ? value : [];
 
 const str = (v: unknown): string =>
-  v === null || v === undefined ? "" : String(v).trim();
+  typeof v === "string" || typeof v === "boolean" || (typeof v === "number" && Number.isFinite(v)) ? String(v).trim() : "";
 
 const list = (v: unknown): string[] =>
-  Array.isArray(v) ? v.map(str).filter(Boolean) : [];
+  array(v).map(str).filter(Boolean);
 
 const unique = (xs: string[]) => Array.from(new Set(xs));
 
 /* ---------- NEW format: the teammate's database (schema.md) ---------- */
 function fromSchema(r: Rec): Study {
-  const d: Rec = r.deterministic ?? {};
-  const p: Rec = r.probabilistic ?? {};
+  const d = object(r.deterministic);
+  const p = object(r.probabilistic);
 
   // country: CGSpace metadata first, geolocation block as fallback
-  const countries = list(d.country).length
-    ? list(d.country)
-    : list(p.geolocation?.country_from_metadata);
+  const geo = object(p.geolocation);
+  const hasMetadata = list(d.country).length || list(d.country_iso3).length || list(d.country_iso2).length;
+  const countries = hasMetadata
+    ? normalizeCountryNames(list(d.country), array(d.country_iso3).map(str), array(d.country_iso2).map(str))
+    : normalizeCountryNames(list(geo.country_from_metadata), array(geo.iso3).map(str), array(geo.iso2).map(str));
 
   return {
     id: str(d.item_uuid) || str(d.handle),
     Mock: r.extracted_by === "mock-data",
     Collections: unique(list(d.collections)),
-    Title: str(d.title),
+    Title: str(d.title) || "Untitled study",
     Url: str(d.url),
     Year: str(d.issued).slice(0, 4),
-    Countries: unique(countries.map(displayCountryName)),
+    Countries: countries,
     Regions: unique(list(d.region)),
-    Scale: str(p.scale?.value) || "Unspecified",
+    Scale: str(object(p.scale).value) || "Unspecified",
     Principles: unique(
-      ((p.agroecological_principles ?? []) as Rec[]).map((x) => str(x.code)).filter(Boolean)
+      array(p.agroecological_principles).map((x) => str(object(x).code)).filter(Boolean)
     ),
     Domains: unique(
-      ((p.impact_domains ?? []) as Rec[]).map((x) => str(x.code)).filter(Boolean)
+      array(p.impact_domains).map((x) => str(object(x).code)).filter(Boolean)
     ),
-    Innovation: str(p.is_technological_innovation?.value),
+    Innovation: str(object(p.is_technological_innovation).value),
+    Locations: normalizeLocations(p.geolocation, countries, r.extracted_by === "mock-data")
+      .map(location => ({ ...location, country: displayCountryName(location.country) })),
+    Details: normalizeStudyDetails(r),
   };
 }
 
 /* ---------- OLD flat format (kept so the dashboard still works until the new data lands) ---------- */
 function pick(r: Rec, ...keys: string[]): string {
   for (const k of keys) {
-    if (r[k] !== undefined && r[k] !== null && r[k] !== "") return String(r[k]).trim();
+    const value = str(r[k]);
+    if (value) return value;
   }
   return "";
 }
@@ -76,15 +92,17 @@ function fromFlat(r: Rec, i: number): Study {
     id: pick(r, "Study_ID", "id") || String(i),
     Mock: false,
     Collections: list(r.Collections).length ? unique(list(r.Collections)) : [pick(r, "Collection_ID")].filter(Boolean),
-    Title: pick(r, "Study_Title_or_Source", "Title"),
+    Title: pick(r, "Study_Title_or_Source", "Title") || "Untitled study",
     Url: "",
     Year: "",
-    Countries: country ? [displayCountryName(country)] : [],
+    Countries: normalizeCountryNames(country ? [country] : [], [pick(r, "Country_ISO3", "ISO3")], [pick(r, "Country_ISO2", "ISO2")]),
     Regions: [],
     Scale: pick(r, "Scale") || "Unspecified",
     Principles: principle ? [principle] : [],
     Domains: domain ? [domain] : [],
     Innovation: "",
+    Locations: [],
+    Details: normalizeStudyDetails({}),
   };
 }
 
@@ -95,13 +113,16 @@ export function normalizeStudies(records: unknown[]): Study[] {
       throw new Error(`Study record ${index + 1} must be a JSON object.`);
     }
     const r = record as Rec;
-    const study = r.deterministic || r.probabilistic ? fromSchema(r) : fromFlat(r, index);
+    const study = "deterministic" in r || "probabilistic" in r || "schema_version" in r ? fromSchema(r) : fromFlat(r, index);
     if (!study.id) throw new Error(`Study record ${index + 1} is missing item_uuid or handle.`);
     const existing = byId.get(study.id);
     if (existing) {
       for (const key of ["Collections", "Countries", "Regions", "Principles", "Domains"] as const) {
         existing[key] = unique([...existing[key], ...study[key]]);
       }
+      existing.Mock ||= study.Mock;
+      existing.Locations = mergeLocations(existing.Locations, study.Locations);
+      existing.Details = mergeStudyDetails(existing.Details, study.Details);
     } else byId.set(study.id, study);
   });
   return [...byId.values()];

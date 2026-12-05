@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, type ReactNode } from "react";
-import Link from "next/link";
+import Link from "@/components/NavigationLink";
 import { usePathname } from "next/navigation";
 
 function centerPrograms() {

@@ -1,44 +1,42 @@
 # Study data integration
 
-## Local preview data
+## Active local release
 
-The application reads every `.json` file directly from `data/study-records/`. Each file may contain one schema-v2 record or an array of records. File names do not affect study identifiers. After adding or replacing files, refresh the development page; production deployments require rebuilding.
+The local source reads every `.json` file directly in `data/study-records/`. Files can contain one record or an array. The active folder contains only:
 
-The folder contains:
+- `records_goldset.json`: 27 hand-labelled records, with verdicts and labels reviewed by Fred.
+- `records_corpus_001.json`: 32 Qwen3-30B records, including 6 with supervisor corrections and 26 awaiting review.
+- `records_corpus_rest.json`: 292 additional Qwen3-30B records, all awaiting review.
 
-- `provided-irrigation-study.json`: the teammate's supplied record, preserved without modifying its content.
-- `demo-01.json` through `demo-15.json`: labeled synthetic examples, aligned with the focused country profiles while retaining their IDs and collection membership.
-- `demo-coverage-*.json`: four regional batches containing 8,537 simulated records across 114 of the map's 116 displayed countries. Eritrea and Guyana are the two no-studies examples. Each of the 11 programs covers those same 114 countries, with varied study counts and country portfolios of different breadths.
+For the initial corpus batch, the model read 200 reports and accepted 38. Fred rejected 6 accepts in his sample; those records are excluded. About half of sampled accepts were wrong. Do not treat this sample as a measured error rate for the full corpus. Across both corpus exports, 6 records are reviewed and 318 await review. Review status is derived from `extracted_by`: a `gold set` prefix identifies the gold set, a `model` prefix identifies model extractions, and the `reviewed by the supervisor` suffix identifies reviewed model records. Confidence does not establish review status.
 
-The current preview has 8,553 records: 8,552 demo records and one supplied research record. Approximately 76% of records are in Africa, and the ten largest country groups are African. All fixtures preserve the supplied top-level, deterministic and probabilistic structure. Demo provenance arrays are empty; notes mark classifications as mock data. No study was extracted from the collection URLs for these batches.
+There are 351 unique publications across 47 countries and all 11 catalog collections. Twenty-nine records lack country metadata; only one has valid coordinates. The latest supplied extraction date is 2026-11-27. No coordinates or countries are inferred from text mentions. Records without map locations remain in the flow and records table. Empty principles, domains, abstracts and places are valid missing data, not negative findings.
 
-Demo studies use stable synthetic UUIDs, an empty handle, `[Demo]` titles, `extracted_by: "mock-data"`, and the real program collection URL in `deterministic.url`. The UI labels these as collection links. Only the supplied record links to an individual publication. Together with the original fixtures, the preview covers 114 countries, all 11 programs and initiatives, five impact domains, multiple scales, and a study shared by two collections. Eritrea and Guyana retain the map's no-studies fill in unfiltered views; selecting a principle, scale, domain or study subset can leave additional countries without matching studies.
+The old demo files were removed. The earlier irrigation record is already represented in the gold set; its older version is retained only as `scripts/tests/fixtures/provided-irrigation-study.json` for regression tests, outside the active data folder. `data/studies.json` is legacy and unused. Demo-generation utilities are historical development tools and are not part of the active source pipeline.
 
-The simulated scenarios illustrate data behavior, not actual national research portfolios. Country portfolios span one to four distinct principles and one to four distinct impact domains; those numbers vary independently. Jordan has 22 simulated records with one principle and one domain. Morocco has 156 records with two principles and three domains. Kenya has 151 with four principles and three domains. Brazil has 28 with two principles and one domain. This variation appears within each program view too: its study budget is divided unevenly across the country's topics, rather than assigning every country a single topic per program. Generated records have one principle and one domain each, keeping individual associations specific. The supplied Senegal research record retains its original classifications. The shared Senegal/Mali demo retains both countries, demonstrating fractional contributions. The graph aggregates shared study labels, not causal effects or explicit principle-to-domain findings.
+## Shared data boundary
 
-The original legacy `data/studies.json` is unchanged and is no longer the active source. Remove the demo JSON files when replacing them with real exports; keeping them would intentionally keep them in the evidence base.
+`lib/studySource.ts` → `lib/normalizeStudies.ts` → `getStudies()` → pages, filters, charts and map.
 
-## Data boundary and Supabase migration
+`STUDY_DATA_SOURCE=local` is the default. `supabase` selects `lib/supabaseStudySource.ts`; see README.md for server-only configuration. Both sources return raw record arrays. There is no demo enrichment or fallback when the database fails. Local-file changes require a rebuild in production.
 
-The site's requested map presentation combines the Morocco and Western Sahara source polygons under the label “Morocco.” `data/map-morocco.json` contains the derived exterior boundary, regenerated with `node scripts/generate-morocco-map.mjs`; the original `world.json` and study records are preserved. `lib/countryDisplay.ts` groups the source country labels consistently in the normalized display, so map shading, country filters, chart links and study counts use the same grouping. Multiple source labels on one study are deduplicated.
+Normalization accepts the supplied deterministic/probabilistic layout regardless of whether `schema_version` is a string or a number. Source JSON is preserved unchanged. Publications use `deterministic.item_uuid`, falling back to `handle`; duplicate IDs count once and merge list fields.
 
-The flow is:
+Optional sections and fields may be omitted, null or empty. Normalization supplies empty lists and text, uses “Untitled study” for missing titles and “Unspecified” for missing scales, and ignores incomplete list entries. Classifications without source quotes remain visible; quotes without page or character offsets show that the position was not supplied. Missing optional metadata does not remove a publication. A schema record still needs an item UUID or handle to identify it reliably.
 
-`lib/studySource.ts` → `lib/normalizeStudies.ts` → `getStudies()` → pages, charts and map.
+Public `Details` preserve authorship, available abstract, innovation description/count, extraction metadata, named places, and each classification's confidence, direction, assessment basis and source quotes. Quotes retain page, `char_start`, `char_end` and match quality. Character offsets refer to the source extracted text, not a PDF page number; absent pages are not invented. Text is rendered as text, not HTML. Internal notes and reviewer briefs are not sent to the UI.
 
-`fetchStudyRecords()` in `lib/studySource.ts` is the only function to replace when Supabase is ready. It must return the raw deterministic/probabilistic record objects as an array (`Promise<unknown[]>`). If each database row wraps the JSON in a column, unwrap that column in this function. If the API paginates, retrieve all pages here as well.
+Open a record, then expand a classification label to inspect its supporting quotes. Collections display catalog names and links while retaining the raw identifier. CSV exports include review status, extraction metadata and serialized classification evidence, including quote positions.
 
-Keep the Supabase query and credentials on the server. No Supabase client or credentials are needed for the local preview. The normalized `Study` contract, pages, selection logic, charts and map do not change when switching sources.
+## Geography and locations
 
-`normalizeStudies()` accepts schema-v2 records and the previous flat format. It uses `deterministic.item_uuid`, falling back to `deterministic.handle`. Duplicate identifiers are counted once, with collection and tag lists merged. Dates, links, countries, scales, principles and impact domains are mapped from the same fields as the provided file. All raw confidence and provenance fields remain in the JSON; the overview visualizations consume only their normalized labels.
+The site's configured display geography combines Morocco and Western Sahara source polygons under “Morocco.” `data/map-morocco.json` is the derived exterior boundary, regenerated with `node scripts/generate-morocco-map.mjs`; original geography and source records remain unchanged. `lib/countryDisplay.ts` applies the same grouping to normalized countries.
+
+Coordinates can be a `probabilistic.geolocation.lat`/`lon` pair or a `locations` array. Invalid or absent sites produce no pins. Named places under `subnational_extracted_from_text` are shown separately as unverified text mentions, along with available geolocation quotes.
 
 ## Collection membership
 
-The catalog in `lib/programs.ts` covers eight CGIAR Initiatives and three CGIAR Science Programs. All 11 have overview pages, CGSpace links, study selection and dashboard scoping. Every collection has labeled demo studies, so users can choose any of the 11 entries on the home page, open Technological innovations, select studies, and view their selection in the dashboard. The study picker also restores the selection when users return to edit it. These fixtures provide the same preview workflow for all 11; they do not represent extracted PDFs.
-
-Grouping uses the full `deterministic.collections` list. The supplied file uses collection **names**, for example `SP Multifunctional Landscapes`. `lib/programs.ts` matches those names, the full CGIAR collection name, a program slug, or a collection UUID. Matching is case-insensitive and ignores surrounding/repeated whitespace.
-
-`deterministic.programs` and `deterministic.initiatives` remain related metadata, not substitutes for collection membership. Missing collections leave a record unassigned, visible only in the general evidence base.
+`lib/programs.ts` matches `deterministic.collections` against catalog UUIDs, collection names and program slugs, case-insensitively with whitespace normalization. Related `programs` and `initiatives` fields do not substitute for collection membership. Missing memberships leave a record visible in the general catalogue only.
 
 | Program | Exported collection name | CGSpace UUID |
 | --- | --- | --- |
@@ -54,10 +52,4 @@ Grouping uses the full `deterministic.collections` list. The supplied file uses 
 | Sustainable Animal and Aquatic Foods | SP Sustainable Animal and Aquatic Foods | 246d18a3-fdff-4f05-a918-94b617dc158e |
 | Sustainable Farming | SP Sustainable Farming | 906d7b6e-625e-4fa4-8022-9e8e6804232a |
 
-A study shared by two collections appears in both program views and once in the general dashboard. The study picker and dashboard share `lib/studyScope.ts`, so selected IDs cannot bypass program membership. Selection is encoded in repeated `study=<id>` URL parameters; editing a selection restores it in the picker.
-
-Technological innovations are program-specific: `/innovations` without a program redirects to the program chooser. The home page and general dashboard do not expose an unscoped innovations link.
-
-## Regenerate map coverage fixtures
-
-Run `node scripts/generate-demo-coverage.mjs` with Node.js 22.18 or newer (the script imports the shared TypeScript catalog). It reads `data/world.json` and `data/map-regions.json`, the same geography used by the map. It writes the four `demo-coverage-*.json` files and aligns the 15 original demo examples with the same country profiles. Explicit country profiles and deterministic topic families create narrow, moderate and broad portfolios of up to four principles and four domains. Every program includes each country's topics with unequal study contributions. Higher African sample sizes make Africa prominent in each program. Eritrea and Guyana are excluded. Stable identifiers make repeated runs reproducible for unchanged scenarios. Countries and regional labels come from the map geometry so they match the map exactly. The supplied research file and legacy data are untouched; original demo IDs and collection membership are retained.
+A study shared by two collections appears in both program views and once in the general dashboard. `lib/studyScope.ts` applies membership before selected IDs; repeated `study=<id>` URL parameters cannot bypass scope. Technological innovations require a program; `/innovations` without one redirects to the program chooser.

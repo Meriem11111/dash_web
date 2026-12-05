@@ -8,9 +8,9 @@ Source: the user-provided `colorRef.pdf` (16-page concept pitch). Colors were ex
 | Slate | `#30383F` | Dark panels, light-mode table headers |
 | Mint | `#00FFCC` | Dark-mode highlights and focus accents |
 | Turquoise | `#00A888` | Primary actions and chart nodes |
-| Deep teal | `#008E99` | Map high counts, light-mode accent borders |
+| Deep teal | `#008E99` | Map study coverage, light-mode accent borders |
 | Aqua | `#00E0B5` | Map and chart scale |
-| Pale mint | `#8DFFE9` | Map low counts |
+| Pale mint | `#8DFFE9` | Dark-mode accents and chart palette |
 | Periwinkle | `#9BA6FF` | Borders and chart domains |
 | Lavender | `#B6A9FF` | Dark-mode heading accents |
 | Violet | `#4928FF` | Light-mode heading accents |
@@ -21,4 +21,7 @@ Source: the user-provided `colorRef.pdf` (16-page concept pitch). Colors were ex
 
 Supporting interface and chart colors include the PDF's `#596BFF`, `#BDC4FF`, `#14E6E6`, `#30C1D7`, `#00BF99`, and `#CFFBFB`. White and black are also present in the PDF and are used for contrast. Transparent borders and photographic overlays use these same RGB colors with alpha; no replacement sage or ivory palette remains. The visualizations share `lib/referencePalette.ts`; semantic theme roles are declared in `app/globals.css`.
 
-Map fills retain the reference deep teal, turquoise, aqua, and pale mint as their base colors. To reduce their intensity, each fill blends 65% of its base color with 25% reference gray and 10% reference slate. Custom map gradients receive the same treatment; no-data countries keep the reference gray.
+Map fills use a fixed sequential deep-teal scale: 1–2 studies use the exact reference deep teal; 3–9, 10–24 and 25+ studies mix it with 20%, 40% and 60% reference charcoal respectively. Zero-study countries retain the reference gray. These thresholds do not rescale with filters or dataset size. Custom hues use bounded lightness so positive counts remain distinct from zero.
+
+Country hover, selection and keyboard focus use reference-gray outlines on positive fills and reference-slate outlines on zero-study fills, retaining contrast at both ends of the scale.
+
