@@ -19,7 +19,7 @@ import MapColorPicker from "@/components/MapColorPicker";
 import type { StudyPin } from "@/lib/studyLocations";
 import type { StudySummary } from "@/lib/studySummary";
 import { mapCountryIso2 as isoOf, mapCountryName as nameOf, prepareMapFeatures, createMapCountryLabels, unmatchedMapCountries } from "@/lib/mapCountries";
-import { createCountryLabelIconCache, isCountryLabelVisible } from "@/lib/mapLabels";
+import { countryLabelAnchors, createCountryLabelIconCache, isCountryLabelVisible, layoutCountryLabels } from "@/lib/mapLabels";
 import { countryGeometryBounds } from "@/lib/mapGeometry";
 
 /* ---------- Regions (ISO-2 codes) ---------- */
@@ -55,20 +55,41 @@ const viewBounds: Record<View, LatLngBounds> = {
 const mapMaxBounds = viewBounds.All.pad(0.3);
 
 // One stable label per country, independently of how many source features it has.
-const centers = createMapCountryLabels(features, feature => countryBounds.get(nameOf(feature))!.getCenter());
+const centers = createMapCountryLabels(features, countryLabelAnchors);
 
 const LABEL_ZOOM = 4.5; // country names appear from this zoom level
 
 const MAP_COLOR_KEY = "evidence-map-color";
 const highlightBorder = (count: number) => count > 0 ? referencePalette.gray : referencePalette.slate;
 
+const labelCanvas = typeof document === "undefined" ? null : document.createElement("canvas").getContext("2d");
+function textWidth(text: string, weight = 600) {
+  if (!labelCanvas) return text.length * 7;
+  labelCanvas.font = `${weight} 11px sans-serif`;
+  return labelCanvas.measureText(text).width;
+}
+const labelSize = createCountryLabelIconCache((name, count) => {
+  const lines: string[] = [];
+  for (const word of name.split(" ")) {
+    const last = lines.length - 1;
+    if (last >= 0 && textWidth(`${lines[last]} ${word}`) <= 110) lines[last] += ` ${word}`;
+    else lines.push(word);
+  }
+  const countLine = count === undefined ? "" : `${count} ${count === 1 ? "study" : "studies"}`;
+  return { lines, countLine,
+    width: Math.ceil(Math.max(...lines.map(line => textWidth(line)), textWidth(countLine, 400))) + 4,
+    height: (lines.length + Number(count !== undefined)) * 13 + 2 };
+});
+const escapeLabel = (text: string) => text.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+
 const labelIcon = createCountryLabelIconCache((name, count) => {
-  const countText = count === undefined ? "" : `<br/><span style="font-weight:400">${count} ${count === 1 ? "study" : "studies"}</span>`;
+  const size = labelSize(name, count);
+  const countText = count === undefined ? "" : `<br/><span style="font-weight:400">${escapeLabel(size.countLine)}</span>`;
   return L.divIcon({
     className: "country-map-label",
-    iconSize: [110, 34],
-    iconAnchor: [55, 17],
-    html: `<div style="text-align:center;font:600 11px sans-serif;color:#232326;text-shadow:0 0 3px #fff,0 0 3px #fff;pointer-events:none">${name}${countText}</div>`,
+    iconSize: [size.width, size.height],
+    iconAnchor: [size.width / 2, size.height / 2],
+    html: `<div data-country-label="${escapeLabel(name)}" style="padding:1px 2px;text-align:center;font:600 11px/13px sans-serif;color:#232326;text-shadow:0 0 3px #fff,0 0 3px #fff;pointer-events:none">${size.lines.map(escapeLabel).join("<br/>")}${countText}</div>`,
   });
 });
 
@@ -220,15 +241,27 @@ function MapVisibility({ active }: { active: boolean }) {
 
 /* ---------- Country names; counts stay in hover tooltips or the selected label. ---------- */
 function CountryLabels({ counts, selected, active }: { counts: Record<string, number>; selected: string; active: boolean }) {
+  const map = useMap();
   const viewport = useViewport();
   const { zoom } = viewport;
-  if (!active || (zoom < LABEL_ZOOM && selected === "All")) return null;
+  const labels = useMemo(() => {
+    if (!active || (zoom < LABEL_ZOOM && selected === "All")) return [];
+    const candidates = centers.flatMap(({ id, name, center: anchors }) => {
+      if (zoom < LABEL_ZOOM && name !== selected) return [];
+      // Prefer mainland; use an island/overseas component only when its anchor is in view.
+      const center = anchors.find(anchor => isCountryLabelVisible(anchor, viewport, false));
+      return center ? [{ id, name, center }] : [];
+    });
+    return layoutCountryLabels(candidates, selected,
+      center => map.project([center.lat, center.lng], zoom),
+      (name, isSelected) => labelSize(name, isSelected ? counts[name] ?? 0 : undefined));
+  }, [active, zoom, viewport, selected, counts, map]);
 
   return (
     <>
-      {centers.filter(({ name, center }) => (zoom >= LABEL_ZOOM || name === selected) && isCountryLabelVisible(center, viewport)).map(({ id, name, center }) => {
+      {labels.map(({ id, name, center }) => {
         const icon = labelIcon(name, name === selected ? counts[name] ?? 0 : undefined);
-        return <Marker key={id} position={center} icon={icon} interactive={false} />;
+        return <Marker key={id} position={[center.lat, center.lng]} icon={icon} interactive={false} keyboard={false} />;
       })}
     </>
   );

@@ -12,6 +12,7 @@ records_goldset.json
 records_corpus_001.json
 records_corpus_rest.json
 /data/study-records/
+/data/geographical-enrichment/
 /data/studies.json
 provided-irrigation-study.json
 /scripts/tests/fixtures/*.json
