@@ -11,7 +11,7 @@
     "test:flow": "node scripts/tests/evidence-flow.test.mjs",
     "test:programs": "node scripts/tests/programs.test.mjs && node scripts/tests/program-workflow.test.mjs",
     "test:map": "node scripts/tests/map-color-scale.test.mjs && node scripts/tests/study-locations.test.mjs && node scripts/tests/country-map.test.mjs && node scripts/tests/country-labels.test.mjs",
-    "test:map:browser": "node scripts/tests/country-labels.browser.mjs",
+    "test:map:browser": "node scripts/tests/country-labels.browser.mjs && node scripts/tests/country-labels-zoom.browser.mjs",
     "test:data": "node scripts/tests/study-source.test.mjs",
     "test:dataset-build": "node --test scripts/tests/vercel-dataset.test.mjs",
     "test:evidence": "node scripts/tests/evidence-view.test.mjs"

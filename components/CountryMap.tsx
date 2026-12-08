@@ -1,6 +1,6 @@
 "use client";
 
-import { MapContainer, GeoJSON, Marker, useMap, useMapEvents } from "react-leaflet";
+import { MapContainer, GeoJSON, Marker, Pane, useMap, useMapEvents } from "react-leaflet";
 import L from "leaflet";
 import type { Layer, PathOptions, LatLngBounds, LeafletMouseEvent } from "leaflet";
 import type { Feature, FeatureCollection } from "geojson";
@@ -243,6 +243,28 @@ function MapVisibility({ active }: { active: boolean }) {
 function CountryLabels({ counts, selected, active }: { counts: Record<string, number>; selected: string; active: boolean }) {
   const map = useMap();
   const viewport = useViewport();
+  const paneName = useId();
+  const pane = useRef<HTMLElement | null>(null);
+  const moving = useRef(false);
+  const revealFrame = useRef(0);
+  const reveal = useCallback(() => {
+    cancelAnimationFrame(revealFrame.current);
+    // Allow viewport layout and Leaflet marker effects to finish before revealing.
+    revealFrame.current = requestAnimationFrame(() => {
+      revealFrame.current = requestAnimationFrame(() => {
+        if (!moving.current && pane.current) pane.current.style.visibility = "";
+      });
+    });
+  }, []);
+  useMapEvents(useMemo(() => ({
+    movestart: () => {
+      moving.current = true;
+      cancelAnimationFrame(revealFrame.current);
+      if (pane.current) pane.current.style.visibility = "hidden";
+    },
+    moveend: () => { moving.current = false; reveal(); },
+  }), [reveal]));
+  useEffect(() => () => cancelAnimationFrame(revealFrame.current), []);
   const { zoom } = viewport;
   const labels = useMemo(() => {
     if (!active || (zoom < LABEL_ZOOM && selected === "All")) return [];
@@ -256,14 +278,16 @@ function CountryLabels({ counts, selected, active }: { counts: Record<string, nu
       center => map.project([center.lat, center.lng], zoom),
       (name, isSelected) => labelSize(name, isSelected ? counts[name] ?? 0 : undefined));
   }, [active, zoom, viewport, selected, counts, map]);
+  useLayoutEffect(() => { if (!moving.current) reveal(); }, [labels, reveal]);
 
   return (
-    <>
+    <Pane name={`country-labels-${paneName}`} ref={pane} className="country-label-pane" style={{ zIndex: 600, pointerEvents: "none" }}>
       {labels.map(({ id, name, center }) => {
         const icon = labelIcon(name, name === selected ? counts[name] ?? 0 : undefined);
-        return <Marker key={id} position={[center.lat, center.lng]} icon={icon} interactive={false} keyboard={false} />;
+        // A different visible island is a new anchor, not an animated marker move.
+        return <Marker key={`${id}:${center.lat}:${center.lng}`} position={[center.lat, center.lng]} icon={icon} interactive={false} keyboard={false} />;
       })}
-    </>
+    </Pane>
   );
 }
 
